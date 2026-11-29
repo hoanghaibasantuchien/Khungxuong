@@ -1,95 +1,63 @@
-// ===== Global state =====
+// ===== Trạng thái toàn cục =====
 let scene, camera, renderer, controls;
 let loadedModel = null;
 let skeletonHelper = null;
-let bonesData = [];
-let selectedBone = null;
+let currentZipParser = null;
+let currentBoneAnalysis = null;
 
-// ===== Three.js setup =====
+// ===== Khởi tạo Three.js =====
 function initThreeJS() {
     const container = document.getElementById('viewer');
-    const width = container.clientWidth;
-    const height = container.clientHeight;
+    const w = container.clientWidth, h = container.clientHeight;
 
     scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0a0a15);
 
-    camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
-    camera.position.set(5, 3, 5);
-
+    camera = new THREE.PerspectiveCamera(45, w / h, 0.1, 1000);
     renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setSize(width, height);
-    renderer.setPixelRatio(window.devicePixelRatio);
-    renderer.shadowMap.enabled = true;
+    renderer.setSize(w, h);
     container.appendChild(renderer.domElement);
 
     controls = new THREE.OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
 
-    // Lights
-    const ambient = new THREE.AmbientLight(0xffffff, 0.6);
-    scene.add(ambient);
-
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
-    dirLight.position.set(5, 10, 5);
-    dirLight.castShadow = true;
-    scene.add(dirLight);
-
-    const fillLight = new THREE.DirectionalLight(0x00d9ff, 0.4);
-    fillLight.position.set(-5, 3, -5);
-    scene.add(fillLight);
-
-    // Grid
+    scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+    const dir = new THREE.DirectionalLight(0xffffff, 1.2);
+    dir.position.set(5, 10, 5);
+    scene.add(dir);
+    
     const grid = new THREE.GridHelper(20, 20, 0x00d9ff, 0x1a1a2e);
     scene.add(grid);
 
-    // Resize handler
     window.addEventListener('resize', () => {
-        const w = container.clientWidth;
-        const h = container.clientHeight;
-        camera.aspect = w / h;
+        const nw = container.clientWidth, nh = container.clientHeight;
+        camera.aspect = nw / nh;
         camera.updateProjectionMatrix();
-        renderer.setSize(w, h);
+        renderer.setSize(nw, nh);
     });
 
-    animate();
+    (function animate() {
+        requestAnimationFrame(animate);
+        controls.update();
+        renderer.render(scene, camera);
+    })();
 }
 
-function animate() {
-    requestAnimationFrame(animate);
-    controls.update();
-    renderer.render(scene, camera);
-}
-
-// ===== File handling =====
-const dropZone = document.getElementById('dropZone');
+// ===== Xử lý File =====
 const fileInput = document.getElementById('fileInput');
+const dropZone = document.getElementById('dropZone');
 const loading = document.getElementById('loading');
 const mainContent = document.getElementById('mainContent');
 
 dropZone.addEventListener('click', () => fileInput.click());
-
-dropZone.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    dropZone.classList.add('dragover');
-});
-
-dropZone.addEventListener('dragleave', () => {
-    dropZone.classList.remove('dragover');
-});
-
+dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
 dropZone.addEventListener('drop', (e) => {
-    e.preventDefault();
-    dropZone.classList.remove('dragover');
-    if (e.dataTransfer.files.length) {
-        handleFile(e.dataTransfer.files[0]);
-    }
+    e.preventDefault(); dropZone.classList.remove('dragover');
+    if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
 });
-
 fileInput.addEventListener('change', (e) => {
-    if (e.target.files.length) {
-        handleFile(e.target.files[0]);
-    }
+    if (e.target.files.length) handleFile(e.target.files[0]);
 });
 
 async function handleFile(file) {
@@ -101,16 +69,25 @@ async function handleFile(file) {
         clearScene();
 
         const ext = file.name.split('.').pop().toLowerCase();
-        const url = URL.createObjectURL(file);
 
-        if (ext === 'gltf' || ext === 'glb') {
-            await loadGLTF(url);
-        } else if (ext === 'fbx') {
-            await loadFBX(url);
-        } else if (ext === 'obj') {
-            await loadOBJ(url);
-        } else {
-            throw new Error('Định dạng không hỗ trợ: ' + ext);
+        // 1. Xử lý file ZIP / OBB
+        if (ext === 'zip' || ext === 'obb') {
+            currentZipParser = new ZipParser();
+            const zipResult = await currentZipParser.analyze(file);
+            
+            renderZipList(zipResult);
+
+            if (zipResult.first3DFile && zipResult.extractedBlob) {
+                await loadModelFromBlob(zipResult.extractedBlob, zipResult.first3DFile.ext);
+            } else {
+                alert('Không tìm thấy file mô hình 3D nào bên trong file ZIP này.');
+            }
+        } 
+        // 2. Xử lý file 3D trực tiếp
+        else {
+            document.getElementById('tab-zip').innerHTML = '<p class="placeholder">Không có dữ liệu ZIP</p>';
+            const url = URL.createObjectURL(file);
+            await loadModelFromBlob(file, ext); // Dùng luôn Blob cho đồng bộ
         }
 
         mainContent.classList.remove('hidden');
@@ -123,322 +100,220 @@ async function handleFile(file) {
     }
 }
 
-function clearScene() {
-    if (loadedModel) {
-        scene.remove(loadedModel);
-        loadedModel.traverse(obj => {
-            if (obj.geometry) obj.geometry.dispose();
-            if (obj.material) {
-                if (Array.isArray(obj.material)) {
-                    obj.material.forEach(m => m.dispose());
-                } else obj.material.dispose();
-            }
+// ===== Load Model =====
+async function loadModelFromBlob(blob, ext) {
+    const url = URL.createObjectURL(blob);
+
+    if (ext === 'gltf' || ext === 'glb') {
+        await new Promise((res, rej) => {
+            new THREE.GLTFLoader().load(url, (gltf) => {
+                loadedModel = gltf.scene;
+                setupModel(loadedModel);
+                analyzeAll(loadedModel);
+                res();
+            }, undefined, rej);
         });
-        loadedModel = null;
+    } else if (ext === 'fbx') {
+        await new Promise((res, rej) => {
+            new THREE.FBXLoader().load(url, (fbx) => {
+                loadedModel = fbx;
+                const box = new THREE.Box3().setFromObject(fbx);
+                const size = box.getSize(new THREE.Vector3());
+                const maxDim = Math.max(size.x, size.y, size.z);
+                if (maxDim > 10) fbx.scale.setScalar((1 / maxDim) * 3);
+                setupModel(loadedModel);
+                analyzeAll(loadedModel);
+                res();
+            }, undefined, rej);
+        });
+    } else if (ext === 'obj') {
+        await new Promise((res, rej) => {
+            new THREE.OBJLoader().load(url, (obj) => {
+                loadedModel = obj;
+                setupModel(loadedModel);
+                analyzeAll(loadedModel);
+                res();
+            }, undefined, rej);
+        });
+    } else {
+        throw new Error('Định dạng không hỗ trợ: ' + ext);
     }
-    if (skeletonHelper) {
-        scene.remove(skeletonHelper);
-        skeletonHelper = null;
-    }
-    bonesData = [];
-    selectedBone = null;
-}
-
-// ===== Loaders =====
-function loadGLTF(url) {
-    return new Promise((resolve, reject) => {
-        const loader = new THREE.GLTFLoader();
-        loader.load(url, (gltf) => {
-            loadedModel = gltf.scene;
-            setupModel(loadedModel);
-            extractBones(loadedModel, 'gltf');
-            resolve();
-        }, undefined, reject);
-    });
-}
-
-function loadFBX(url) {
-    return new Promise((resolve, reject) => {
-        const loader = new THREE.FBXLoader();
-        loader.load(url, (fbx) => {
-            loadedModel = fbx;
-            // FBX thường có scale lớn, thu nhỏ lại
-            const box = new THREE.Box3().setFromObject(fbx);
-            const size = box.getSize(new THREE.Vector3());
-            const maxDim = Math.max(size.x, size.y, size.z);
-            if (maxDim > 10) {
-                fbx.scale.setScalar(1 / maxDim * 3);
-            }
-            setupModel(loadedModel);
-            extractBones(loadedModel, 'fbx');
-            resolve();
-        }, undefined, reject);
-    });
-}
-
-function loadOBJ(url) {
-    // OBJ không có skeleton, chỉ load mesh
-    return new Promise((resolve, reject) => {
-        const loader = new THREE.OBJLoader ? new THREE.OBJLoader() : null;
-        if (!loader) {
-            reject(new Error('OBJLoader chưa được nạp'));
-            return;
-        }
-        loader.load(url, (obj) => {
-            loadedModel = obj;
-            setupModel(loadedModel);
-            extractBones(loadedModel, 'obj');
-            resolve();
-        }, undefined, reject);
-    });
 }
 
 function setupModel(model) {
     scene.add(model);
-
-    // Tự động căn giữa & zoom
     const box = new THREE.Box3().setFromObject(model);
-    const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
     const maxDim = Math.max(size.x, size.y, size.z);
-
-    model.position.sub(center);
-
+    
+    model.position.sub(box.getCenter(new THREE.Vector3()));
+    
     const dist = maxDim * 2;
     camera.position.set(dist, maxDim, dist);
-    camera.lookAt(0, 0, 0);
     controls.target.set(0, 0, 0);
     controls.update();
 }
 
-// ===== Bone extraction =====
-function extractBones(model, sourceType) {
-    bonesData = [];
-    const boneMap = new Map();
+function clearScene() {
+    if (loadedModel) {
+        scene.remove(loadedModel);
+        loadedModel.traverse(o => {
+            if (o.geometry) o.geometry.dispose();
+            if (o.material) {
+                (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m.dispose());
+            }
+        });
+        loadedModel = null;
+    }
+    if (skeletonHelper) { scene.remove(skeletonHelper); skeletonHelper = null; }
+    currentBoneAnalysis = null;
+}
 
-    model.traverse((obj) => {
-        // Nếu là Bone hoặc có skeleton
-        if (obj.isBone) {
-            registerBone(obj, boneMap);
+// ===== Phân tích =====
+function analyzeAll(model) {
+    // 1. Phân tích xương (chỉ nhánh lớn)
+    const skelAnalyzer = new SkeletonAnalyzer({ maxDepth: 3 });
+    currentBoneAnalysis = skelAnalyzer.analyze(model);
+    
+    renderBoneTree(currentBoneAnalysis.tree);
+    renderOverviewStats(model);
+
+    // 2. Skeleton Helper
+    if (currentBoneAnalysis.majorBones.length > 0) {
+        skeletonHelper = new THREE.SkeletonHelper(model);
+        skeletonHelper.material.linewidth = 2;
+        scene.add(skeletonHelper);
+    }
+}
+
+function renderOverviewStats(model) {
+    let meshes = 0, tris = 0, mats = new Set();
+    model.traverse(o => {
+        if (o.isMesh) {
+            meshes++;
+            if (o.geometry.index) tris += o.geometry.index.count / 3;
+            else if (o.geometry.attributes.position) tris += o.geometry.attributes.position.count / 3;
+            if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => mats.add(m.uuid));
         }
     });
 
-    // Trường hợp GLTF: tìm skeleton qua SkinnedMesh
-    if (bonesData.length === 0) {
-        model.traverse((obj) => {
-            if (obj.isSkinnedMesh && obj.skeleton) {
-                obj.skeleton.bones.forEach(b => registerBone(b, boneMap));
-            }
-        });
-    }
-
-    // Nếu vẫn không có → cảnh báo
-    if (bonesData.length === 0) {
-        console.warn('⚠️ Không tìm thấy bone trong file này');
-    }
-
-    updateBoneList();
-    updateStats(sourceType);
-
-    // Skeleton helper
-    if (bonesData.length > 0) {
-        let rootBone = bonesData.find(b => !b.object.parent || !b.object.parent.isBone);
-        if (rootBone) {
-            skeletonHelper = new THREE.SkeletonHelper(model);
-            skeletonHelper.material.linewidth = 2;
-            scene.add(skeletonHelper);
-        }
-    }
-}
-
-function registerBone(boneObj, boneMap) {
-    if (boneMap.has(boneObj.uuid)) return;
-
-    const worldPos = new THREE.Vector3();
-    boneObj.getWorldPosition(worldPos);
-
-    const worldQuat = new THREE.Quaternion();
-    boneObj.getWorldQuaternion(worldQuat);
-
-    const worldScale = new THREE.Vector3();
-    boneObj.getWorldScale(worldScale);
-
-    const euler = new THREE.Euler().setFromQuaternion(worldQuat, 'XYZ');
-
-    const boneInfo = {
-        uuid: boneObj.uuid,
-        name: boneObj.name || 'Unnamed_Bone',
-        object: boneObj,
-        position: { x: worldPos.x, y: worldPos.y, z: worldPos.z },
-        rotation: {
-            x: THREE.MathUtils.radToDeg(euler.x),
-            y: THREE.MathUtils.radToDeg(euler.y),
-            z: THREE.MathUtils.radToDeg(euler.z)
-        },
-        scale: { x: worldScale.x, y: worldScale.y, z: worldScale.z },
-        parent: boneObj.parent ? (boneObj.parent.name || 'Root') : 'None',
-        childrenCount: boneObj.children.filter(c => c.isBone).length
-    };
-
-    boneMap.set(boneObj.uuid, boneInfo);
-    bonesData.push(boneInfo);
-}
-
-// ===== UI updates =====
-function updateStats(sourceType) {
-    const statsGrid = document.getElementById('statsGrid');
-    const totalBones = bonesData.length;
-    const totalMeshes = countMeshes(loadedModel);
-    const totalVertices = countVertices(loadedModel);
-
-    statsGrid.innerHTML = `
-        <div class="stat-item">
-            <div class="label">Xương</div>
-            <div class="value">${totalBones}</div>
-        </div>
-        <div class="stat-item">
-            <div class="label">Mesh</div>
-            <div class="value">${totalMeshes}</div>
-        </div>
-        <div class="stat-item">
-            <div class="label">Đỉnh</div>
-            <div class="value">${totalVertices.toLocaleString()}</div>
-        </div>
-        <div class="stat-item">
-            <div class="label">Định dạng</div>
-            <div class="value" style="font-size: 1rem;">${sourceType.toUpperCase()}</div>
-        </div>
+    document.getElementById('overviewStats').innerHTML = `
+        <div class="stat-item"><div class="label">Mesh</div><div class="value">${meshes}</div></div>
+        <div class="stat-item"><div class="label">Material</div><div class="value">${mats.size}</div></div>
+        <div class="stat-item"><div class="label">Tam giác</div><div class="value">${Math.floor(tris).toLocaleString()}</div></div>
+        <div class="stat-item"><div class="label">Xương gốc</div><div class="value">${currentBoneAnalysis.stats.totalBones}</div></div>
     `;
 }
 
-function countMeshes(model) {
-    let count = 0;
-    model.traverse(o => { if (o.isMesh) count++; });
-    return count;
-}
-
-function countVertices(model) {
-    let total = 0;
-    model.traverse(o => {
-        if (o.isMesh && o.geometry) {
-            const pos = o.geometry.attributes.position;
-            if (pos) total += pos.count;
-        }
-    });
-    return total;
-}
-
-function updateBoneList(filter = '') {
-    const list = document.getElementById('boneList');
-    const filtered = bonesData.filter(b =>
-        b.name.toLowerCase().includes(filter.toLowerCase())
-    );
-
-    if (filtered.length === 0) {
-        list.innerHTML = '<p class="placeholder">Không tìm thấy xương</p>';
+// ===== Render Cây Xương =====
+function renderBoneTree(tree) {
+    const container = document.getElementById('boneTree');
+    if (!tree || tree.length === 0) {
+        container.innerHTML = '<p class="placeholder">Không tìm thấy xương</p>';
         return;
     }
 
-    list.innerHTML = filtered.map(b => `
-        <div class="bone-item" data-uuid="${b.uuid}">
-            <div class="bone-name">${b.name}</div>
-            <div class="bone-info">
-                📍 ${b.position.x.toFixed(2)}, ${b.position.y.toFixed(2)}, ${b.position.z.toFixed(2)}
-                · ${b.childrenCount} con
+    const buildHTML = (node, level) => {
+        const indent = level * 16;
+        let html = `
+            <div class="bone-item" data-uuid="${node.uuid}" style="margin-left:${indent}px; border-left-color:${level===0?'#00d9ff':'#2a2a45'};">
+                <div style="font-weight:${level===0?'700':'400'}; color:${level===0?'#00d9ff':'#fff'};">
+                    ${level===0?'▼':'└'} ${node.name}
+                </div>
+            </div>
+        `;
+        if (node.children) html += node.children.map(c => buildHTML(c, level + 1)).join('');
+        return html;
+    };
+
+    container.innerHTML = tree.map(n => buildHTML(n, 0)).join('');
+
+    container.querySelectorAll('.bone-item').forEach(el => {
+        el.addEventListener('click', () => {
+            const bone = currentBoneAnalysis.majorBones.find(b => b.uuid === el.dataset.uuid);
+            if (bone) renderBoneDetail(bone);
+        });
+    });
+}
+
+function renderBoneDetail(bone) {
+    document.getElementById('boneDetail').innerHTML = `
+        <div class="detail-row"><span class="detail-label">Tên xương</span><span class="detail-value">${bone.name}</span></div>
+        <div class="detail-row"><span class="detail-label">Parent</span><span class="detail-value">${bone.majorParentName}</span></div>
+        <div class="detail-row"><span class="detail-label">Vị trí X</span><span class="detail-value">${bone.worldPosition.x.toFixed(4)}</span></div>
+        <div class="detail-row"><span class="detail-label">Vị trí Y</span><span class="detail-value">${bone.worldPosition.y.toFixed(4)}</span></div>
+        <div class="detail-row"><span class="detail-label">Vị trí Z</span><span class="detail-value">${bone.worldPosition.z.toFixed(4)}</span></div>
+        <div class="detail-row"><span class="detail-label">Số con</span><span class="detail-value">${bone.childCount}</span></div>
+    `;
+}
+
+// ===== Render Danh sách file trong ZIP =====
+function renderZipList(zipResult) {
+    const container = document.getElementById('zipFileList');
+    const stats = document.getElementById('zipStats');
+
+    stats.innerHTML = `
+        <div class="detail-row"><span class="detail-label">Tổng file</span><span class="detail-value">${zipResult.totalFiles}</span></div>
+        <div class="detail-row"><span class="detail-label">Dung lượng</span><span class="detail-value">${zipResult.totalSizeMB} MB</span></div>
+        <div class="detail-row"><span class="detail-label">File 3D tìm thấy</span><span class="detail-value">${zipResult.assets3DCount}</span></div>
+    `;
+
+    container.innerHTML = zipResult.files.map(f => `
+        <div class="file-item" style="${f.is3DAsset ? 'border-left: 3px solid #00d9ff;' : ''}">
+            <div style="font-size:0.85rem; color:${f.is3DAsset ? '#00d9ff' : '#ccc'}; word-break:break-all;">
+                ${f.is3DAsset ? '⭐ ' : '📄 '} ${f.path}
+            </div>
+            <div style="font-size:0.75rem; color:#666; margin-top:4px;">
+                ${(f.size / 1024 / 1024).toFixed(2)} MB
             </div>
         </div>
     `).join('');
 
-    list.querySelectorAll('.bone-item').forEach(el => {
-        el.addEventListener('click', () => selectBone(el.dataset.uuid));
+    // Gắn sự kiện click để load file khác trong ZIP
+    container.querySelectorAll('.file-item').forEach((el, index) => {
+        const fileInfo = zipResult.files[index];
+        if (fileInfo.is3DAsset) {
+            el.style.cursor = 'pointer';
+            el.addEventListener('click', async () => {
+                loading.classList.remove('hidden');
+                try {
+                    const blob = await currentZipParser.extractByPath(fileInfo.path);
+                    clearScene();
+                    await loadModelFromBlob(blob, fileInfo.ext);
+                } catch (err) {
+                    alert('Lỗi khi tải file: ' + err.message);
+                } finally {
+                    loading.classList.add('hidden');
+                }
+            });
+        }
     });
 }
 
-function selectBone(uuid) {
-    const bone = bonesData.find(b => b.uuid === uuid);
-    if (!bone) return;
-
-    selectedBone = bone;
-
-    // Highlight trong list
-    document.querySelectorAll('.bone-item').forEach(el => {
-        el.classList.toggle('selected', el.dataset.uuid === uuid);
+// ===== Tab Logic =====
+document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById(btn.dataset.tab).classList.add('active');
     });
-
-    // Highlight bone trong 3D bằng cách focus camera
-    const worldPos = new THREE.Vector3();
-    bone.object.getWorldPosition(worldPos);
-
-    // Show chi tiết
-    const detail = document.getElementById('boneDetail');
-    detail.innerHTML = `
-        <div class="detail-row">
-            <span class="detail-label">Tên</span>
-            <span class="detail-value">${bone.name}</span>
-        </div>
-        <div class="detail-row">
-            <span class="detail-label">Parent</span>
-            <span class="detail-value">${bone.parent}</span>
-        </div>
-        <div class="detail-row">
-            <span class="detail-label">Position X</span>
-            <span class="detail-value">${bone.position.x.toFixed(4)}</span>
-        </div>
-        <div class="detail-row">
-            <span class="detail-label">Position Y</span>
-            <span class="detail-value">${bone.position.y.toFixed(4)}</span>
-        </div>
-        <div class="detail-row">
-            <span class="detail-label">Position Z</span>
-            <span class="detail-value">${bone.position.z.toFixed(4)}</span>
-        </div>
-        <div class="detail-row">
-            <span class="detail-label">Rotation X°</span>
-            <span class="detail-value">${bone.rotation.x.toFixed(2)}</span>
-        </div>
-        <div class="detail-row">
-            <span class="detail-label">Rotation Y°</span>
-            <span class="detail-value">${bone.rotation.y.toFixed(2)}</span>
-        </div>
-        <div class="detail-row">
-            <span class="detail-label">Rotation Z°</span>
-            <span class="detail-value">${bone.rotation.z.toFixed(2)}</span>
-        </div>
-        <div class="detail-row">
-            <span class="detail-label">Scale</span>
-            <span class="detail-value">${bone.scale.x.toFixed(2)}, ${bone.scale.y.toFixed(2)}, ${bone.scale.z.toFixed(2)}</span>
-        </div>
-        <div class="detail-row">
-            <span class="detail-label">Số xương con</span>
-            <span class="detail-value">${bone.childrenCount}</span>
-        </div>
-    `;
-}
-
-// ===== Search =====
-document.getElementById('boneSearch').addEventListener('input', (e) => {
-    updateBoneList(e.target.value);
 });
 
-// ===== Viewer controls =====
+// ===== Nút Điều khiển =====
 document.getElementById('toggleWireframe').addEventListener('click', (e) => {
     if (!loadedModel) return;
-    const isActive = e.target.classList.toggle('active');
+    const active = e.target.classList.toggle('active');
     loadedModel.traverse(o => {
         if (o.isMesh && o.material) {
-            if (Array.isArray(o.material)) {
-                o.material.forEach(m => m.wireframe = isActive);
-            } else {
-                o.material.wireframe = isActive;
-            }
+            (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m.wireframe = active);
         }
     });
 });
 
 document.getElementById('toggleSkeleton').addEventListener('click', (e) => {
     if (!skeletonHelper) return;
-    const isActive = e.target.classList.toggle('active');
-    skeletonHelper.visible = isActive;
+    skeletonHelper.visible = e.target.classList.toggle('active');
 });
 
 document.getElementById('resetCamera').addEventListener('click', () => {
@@ -446,8 +321,22 @@ document.getElementById('resetCamera').addEventListener('click', () => {
     const box = new THREE.Box3().setFromObject(loadedModel);
     const size = box.getSize(new THREE.Vector3());
     const maxDim = Math.max(size.x, size.y, size.z);
-    const dist = maxDim * 2;
-    camera.position.set(dist, maxDim, dist);
+    camera.position.set(maxDim * 2, maxDim, maxDim * 2);
     controls.target.set(0, 0, 0);
     controls.update();
+});
+
+document.getElementById('exportJSON').addEventListener('click', () => {
+    if (!currentBoneAnalysis) return alert('Chưa có dữ liệu!');
+    const data = {
+        stats: currentBoneAnalysis.stats,
+        bones: currentBoneAnalysis.majorBones.map(b => ({
+            name: b.name, parent: b.majorParentName, pos: b.worldPosition
+        }))
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'skeleton-analysis.json';
+    a.click();
 });
