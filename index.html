@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Game Skeleton Analyzer</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/examples/js/loaders/GLTFLoader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/examples/js/loaders/FBXLoader.js"></script>
+</head>
+<body>
+    <header>
+        <h1>🦴 Game Skeleton Analyzer</h1>
+        <p>Upload file game (.fbx, .gltf, .glb) để phân tích khung xương nhân vật</p>
+    </header>
+
+    <main>
+        <section class="upload-section">
+            <div id="dropZone" class="drop-zone">
+                <div class="drop-content">
+                    <span class="icon">📦</span>
+                    <h3>Kéo thả file vào đây</h3>
+                    <p>hoặc</p>
+                    <label for="fileInput" class="btn">Chọn file</label>
+                    <input type="file" id="fileInput" accept=".fbx,.gltf,.glb,.obj" hidden>
+                    <small>Hỗ trợ: .fbx, .gltf, .glb, .obj</small>
+                </div>
+            </div>
+            <div id="loading" class="loading hidden">
+                <div class="spinner"></div>
+                <p>Đang phân tích file...</p>
+            </div>
+        </section>
+
+        <section class="main-content hidden" id="mainContent">
+            <div class="viewer-panel">
+                <div id="viewer"></div>
+                <div class="viewer-controls">
+                    <button id="toggleWireframe">🔲 Wireframe</button>
+                    <button id="toggleSkeleton" class="active">🦴 Skeleton</button>
+                    <button id="resetCamera">🎯 Reset View</button>
+                </div>
+            </div>
+
+            <aside class="info-panel">
+                <div class="stat-card">
+                    <h3>📊 Thống kê tổng quan</h3>
+                    <div class="stats-grid" id="statsGrid"></div>
+                </div>
+
+                <div class="stat-card">
+                    <h3>🦴 Danh sách xương</h3>
+                    <input type="text" id="boneSearch" placeholder="🔍 Tìm xương..." class="search-input">
+                    <div id="boneList" class="bone-list"></div>
+                </div>
+
+                <div class="stat-card" id="boneDetailCard">
+                    <h3>🔍 Chi tiết xương</h3>
+                    <div id="boneDetail">
+                        <p class="placeholder">Chọn một xương để xem chi tiết</p>
+                    </div>
+                </div>
+            </aside>
+        </section>
+    </main>
+
+    <script src="app.js"></script>
+</body>
+</html>
